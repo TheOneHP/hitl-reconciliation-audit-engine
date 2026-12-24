@@ -1,5 +1,7 @@
 # HITL Reconciliation & Immutable Audit Engine
 
+[![CI](https://github.com/TheOneHP/hitl-reconciliation-audit-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/TheOneHP/hitl-reconciliation-audit-engine/actions/workflows/ci.yml)
+
 A deterministic **FastAPI** engine for `1:1`, `1:N`, and `N:1` financial reconciliation with **Human-in-the-Loop (HITL)** approval gating, exact `Decimal` arithmetic, a **SHA-256 hash-chained audit trail**, and pluggable export adapters.
 
 ## Architecture
@@ -27,75 +29,33 @@ Source & Target Ledger Entries (str / Decimal only — float rejected)
    └─ Append-only SHA-256 chain per tenant_id with /verify endpoint
 ```
 
-## Key Features
-
-- **Zero Floating-Point Drift:** Rejects `float` inputs at the schema boundary and enforces `Decimal("0.01")` (`ROUND_HALF_UP`) everywhere (see [ADR-0001](docs/adr/0001-deterministic-decimal-and-sha256-audit-chain.md)).
-- **1:1, 1:N, and N:1 Matching:** Handles split payouts and batched settlements deterministically.
-- **Human-in-the-Loop (HITL) Governance:** Automated matching only *proposes*; sealing a batch is blocked until a human reviewer approves proposals.
-- **Tamper-Evident Audit Trail:** Every suggestion, review decision, and batch seal is linked by SHA-256 (`prev_hash` -> `event_hash`) and verifiable via API.
-- **Cryptographic Batch Manifests:** Exported ZIP/CSV artifacts include per-file SHA-256 digests and a root `manifest_sha256`.
-
-## Quickstart
-
-### Local (Python 3.12+)
+## Run in 1 Command
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-dev.txt
-
-uvicorn app.main:app --reload --port 8000
+docker compose up --build
 ```
 
-Interactive Swagger docs: `http://127.0.0.1:8000/docs`
+Swagger UI: `http://127.0.0.1:8000/docs`
 
-### Docker Compose
+Or run locally without Docker:
 
 ```bash
-docker compose up -d --build
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/uvicorn app.main:app --port 8000
 ```
 
-## API Workflow Example
+## Trade-offs & Design Decisions
+
+- **Strict `Decimal` boundary vs. `float`:** Rejecting `float` inputs with `TypeError` at the schema boundary prevents binary floating-point rounding drift (`0.1 + 0.2 != 0.3`) across multi-entry aggregations (see [ADR-0001](docs/adr/0001-deterministic-decimal-and-sha256-audit-chain.md)).
+- **Bounded `1:N` / `N:1` search (`max_group_size=3`) vs. unbounded subset-sum:** Keeps matching latency predictable in synchronous API calls instead of risking exponential blowup; larger batch settlements can be routed to an async solver worker.
+- **In-memory append-only hash chain vs. WORM DB:** Keeps the core engine self-contained and fast to audit; in production, `AuditChain` maps directly to an append-only PostgreSQL table with row-level triggers or S3 Object Lock.
+
+## Test Status
+
+- **CI:** Passing on `main` (`ruff check .` + `pytest -v` — **4/4 tests passing**, covering `Decimal` rounding, `1:1`/`1:N`/`N:1` matching, HITL gating, hash-chain tamper detection, and ZIP `MANIFEST.json` verification).
+- Run locally:
 
 ```bash
-# 1. Suggest matches
-curl -s http://127.0.0.1:8000/v1/reconcile/suggest \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tenant_id": "acme-finance",
-    "sources": [{"entry_id": "inv-001", "amount": "250.00"}],
-    "targets": [{"entry_id": "bank-001", "amount": "250.00"}]
-  }'
-
-# 2. Approve proposal (HITL)
-curl -s http://127.0.0.1:8000/v1/reconcile/review \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tenant_id": "acme-finance",
-    "proposal_id": "<proposal_id>",
-    "decision": "approved",
-    "reviewer_id": "analyst-1"
-  }'
-
-# 3. Seal batch & generate SHA-256 manifest
-curl -s http://127.0.0.1:8000/v1/batches/seal \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tenant_id": "acme-finance",
-    "batch_id": "close-2026-12",
-    "adapter": "zip",
-    "sealed_by": "controller-1"
-  }'
-
-# 4. Verify immutable audit chain
-curl -s http://127.0.0.1:8000/v1/audit/acme-finance/verify
-```
-
-## Running Tests & Lint
-
-```bash
-ruff check .
-pytest -v
+.venv/bin/ruff check . && .venv/bin/pytest -v
 ```
 
 ## Author
